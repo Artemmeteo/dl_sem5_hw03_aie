@@ -36,9 +36,10 @@ def scaled_dot_product_attention(
            Используйте ``torch.matmul`` и ``transpose(-2, -1)`` для
            поддержки произвольного числа ведущих измерений (batch, heads, …).
         2. Если ``mask is not None``, заполнить запрещённые позиции
-           значением ``torch.finfo(scores.dtype).min`` **до** softmax.
-        3. Применить ``softmax`` по последней оси (``dim=-1``) и обнулить веса
-           запрещённых позиций, в том числе в полностью закрытых строках.
+           (где ``mask == False``) значением ``-inf`` **до** softmax.
+           Для этого удобно использовать ``torch.finfo(scores.dtype).min``
+           и ``scores.masked_fill(~mask, fill_value)``.
+        3. Применить ``softmax`` по последней оси (``dim=-1``).
         4. Вычислить выход: ``output = weights @ V``.
 
     Args:
@@ -71,7 +72,6 @@ def scaled_dot_product_attention(
     weights = F.softmax(scores, dim=-1)
     if blocked is not None:
         weights = weights.masked_fill(blocked, 0.0)
-        # Конечное значение маски может совпасть с допустимым логитом.
         total = weights.sum(dim=-1, keepdim=True)
         weights = weights / total.masked_fill(total == 0, 1.0)
     return torch.matmul(weights, value), weights

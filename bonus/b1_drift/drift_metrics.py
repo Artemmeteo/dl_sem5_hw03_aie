@@ -134,7 +134,6 @@ def cosine_centroid_distance(X: torch.Tensor, Y: torch.Tensor) -> torch.Tensor:
     """
     _validate_samples(X, Y)
     dtype = torch.promote_types(X.dtype, Y.dtype)
-    # В float16 значение eps=1e-12 округляется до нуля.
     compute_dtype = torch.float32 if dtype == torch.float16 else dtype
     mu_x = X.mean(dim=0, dtype=compute_dtype)
     mu_y = Y.mean(dim=0, dtype=compute_dtype)

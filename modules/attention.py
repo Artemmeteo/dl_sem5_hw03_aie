@@ -36,10 +36,9 @@ def scaled_dot_product_attention(
            Используйте ``torch.matmul`` и ``transpose(-2, -1)`` для
            поддержки произвольного числа ведущих измерений (batch, heads, …).
         2. Если ``mask is not None``, заполнить запрещённые позиции
-           (где ``mask == False``) значением ``-inf`` **до** softmax.
-           Для этого удобно использовать ``torch.finfo(scores.dtype).min``
-           и ``scores.masked_fill(~mask, fill_value)``.
-        3. Применить ``softmax`` по последней оси (``dim=-1``).
+           значением ``torch.finfo(scores.dtype).min`` **до** softmax.
+        3. Применить ``softmax`` по последней оси (``dim=-1``) и обнулить веса
+           запрещённых позиций, в том числе в полностью закрытых строках.
         4. Вычислить выход: ``output = weights @ V``.
 
     Args:
@@ -64,7 +63,18 @@ def scaled_dot_product_attention(
         Используйте отрицательные индексы осей (``-1``, ``-2``) и
         ``torch.matmul`` вместо фиксированных индексов.
     """
-    pass
+    scores = torch.matmul(query, key.transpose(-2, -1)) / math.sqrt(query.size(-1))
+    blocked = ~mask if mask is not None else None
+    if blocked is not None:
+        scores = scores.masked_fill(blocked, torch.finfo(scores.dtype).min)
+
+    weights = F.softmax(scores, dim=-1)
+    if blocked is not None:
+        weights = weights.masked_fill(blocked, 0.0)
+        # Конечное значение маски может совпасть с допустимым логитом.
+        total = weights.sum(dim=-1, keepdim=True)
+        weights = weights / total.masked_fill(total == 0, 1.0)
+    return torch.matmul(weights, value), weights
 
 
 # ======================================================================
@@ -109,7 +119,21 @@ class MultiHeadAttention(nn.Module):
             d_model: Размерность модели.
             num_heads: Количество голов внимания.
         """
-        pass
+        super().__init__()
+        if d_model < 1 or num_heads < 1:
+            raise ValueError("d_model and num_heads must be positive.")
+        if d_model % num_heads != 0:
+            raise ValueError(
+                f"d_model={d_model} must be divisible by num_heads={num_heads}."
+            )
+
+        self.d_model = d_model
+        self.num_heads = num_heads
+        self.d_k = d_model // num_heads
+        self.w_q = nn.Linear(d_model, d_model, bias=True)
+        self.w_k = nn.Linear(d_model, d_model, bias=True)
+        self.w_v = nn.Linear(d_model, d_model, bias=True)
+        self.w_o = nn.Linear(d_model, d_model, bias=True)
 
     def forward(
         self,
@@ -156,4 +180,19 @@ class MultiHeadAttention(nn.Module):
         Returns:
             Тензор ``(batch_size, seq_len_q, d_model)``.
         """
-        pass
+        batch_size, query_length, _ = query.shape
+        q = self._split_heads(self.w_q(query))
+        k = self._split_heads(self.w_k(key))
+        v = self._split_heads(self.w_v(value))
+        if mask is not None:
+            mask = mask.unsqueeze(1)
+
+        attended, _ = scaled_dot_product_attention(q, k, v, mask)
+        merged = attended.transpose(1, 2).contiguous().view(
+            batch_size, query_length, self.d_model
+        )
+        return self.w_o(merged)
+
+    def _split_heads(self, x: torch.Tensor) -> torch.Tensor:
+        batch_size, seq_len, _ = x.shape
+        return x.view(batch_size, seq_len, self.num_heads, self.d_k).transpose(1, 2)
